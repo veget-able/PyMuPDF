@@ -2006,6 +2006,163 @@ def test_find_tables_union_keeps_one_coherent_table_group_without_content_suppor
         doc.close()
 
 
+def test_find_tables_union_reports_a_grid_inside_one_cell_as_cell_text():
+    """A ruled grid drawn inside one cell of a ruled table is that cell's text.
+
+    The outer table's cell already extracts the inner grid's text, so the inner
+    grid is not reported as a table of its own, and it does not replace the
+    outer table either -- whether the Layout model found no table, or one that
+    matches the outer table.
+
+    *** PyMuPDF extension (opt-in layout/candidate union). ***
+    """
+    import types
+
+    outer_bbox = (40, 40, 550, 400)
+    outer = [
+        ["Current", "Revised", "Reason"],
+        ["old text", "new text", "fix"],
+        ["annex", "annex", "update"],
+    ]
+    wide_inner = [["k", "v", "w"], ["a1", "b1", "c1"], ["a2", "b2", "c2"]]
+    narrow_inner = [["k", "v"], ["a1", "b1"]]
+    # A Layout table on the outer table, a little smaller than its rules.
+    layout_bbox = (42, 42, 548, 398)
+    layout_table = {
+        "class_name": "table",
+        "group_bbox": [float(value) for value in layout_bbox],
+        "table_grid": types.SimpleNamespace(
+            h_lines=[118.0, 238.0],
+            v_lines=[168.0, 338.0],
+        ),
+    }
+
+    def find(inner, layout):
+        doc = pymupdf.open()
+        page = doc.new_page(width=600, height=450)
+        _make_bordered_grid(page, outer_bbox, outer)
+        # One inner grid in each of the two "annex" cells, below their text.
+        for x0 in (50, 220):
+            _make_bordered_grid(page, (x0, 310, x0 + 150, 390), inner)
+        page.layout_information = list(layout)
+        try:
+            return [
+                (tuple(round(value) for value in table.bbox), table.extract())
+                for table in page.find_tables(use_layout=True, union=True).tables
+            ]
+        finally:
+            doc.close()
+
+    for inner, layout, bbox in (
+        # No Layout table: every line candidate is appended.
+        (wide_inner, [], outer_bbox),
+        # Three text columns in a cell fail the grid-ref gate, so the Layout
+        # table is split into the candidates it owns.
+        (wide_inner, [layout_table], outer_bbox),
+        # Two text columns pass it: the Layout table keeps its bbox and takes
+        # the outer grid, which the inner grids must not replace.
+        (narrow_inner, [layout_table], layout_bbox),
+    ):
+        tables = find(inner, layout)
+        assert [table[0] for table in tables] == [bbox], tables
+        rows = tables[0][1]
+        assert rows[:2] == outer[:2]
+        inner_words = [text for row in inner for text in row]
+        assert rows[2][0].split() == ["annex", *inner_words]
+        assert rows[2][1].split() == ["annex", *inner_words]
+        assert rows[2][2] == "update"
+
+
+def test_find_tables_union_keeps_tables_that_a_grid_only_encloses():
+    """A grid that only encloses tables is not their parent table.
+
+    The outer grid must read as a table without the cells that hold a table,
+    and a cell as wide as the whole grid is a section of a frame rather than a
+    cell of a row. A bar, a panel layout and a report frame keep their tables.
+
+    *** PyMuPDF extension (opt-in layout/candidate union). ***
+    """
+    inner = [["k", "v", "w"], ["a1", "b1", "c1"], ["a2", "b2", "c2"]]
+
+    def find(draw_outer, inner_bboxes):
+        doc = pymupdf.open()
+        page = doc.new_page(width=600, height=450)
+        draw_outer(page)
+        for bbox in inner_bboxes:
+            _make_bordered_grid(page, bbox, inner)
+        page.layout_information = []
+        try:
+            tables = page.find_tables(use_layout=True, union=True).tables
+            return sorted((t.row_count, t.col_count) for t in tables)
+        finally:
+            doc.close()
+
+    def bar(page):
+        # A label on either side of the table in the middle cell.
+        _make_bordered_grid(page, (40, 40, 550, 200), [["left", "", "right"]])
+
+    assert find(bar, [(220, 70, 360, 160)]) == [(1, 3), (3, 3)]
+
+    def panels(page):
+        # Four panels, each holding a caption and a table.
+        _make_bordered_grid(
+            page,
+            (40, 40, 560, 400),
+            [["Table 1 north", "Table 2 south"], ["Table 3 east", "Table 4 west"]],
+        )
+
+    panel_tables = [
+        (60, 80, 260, 170),
+        (320, 80, 520, 170),
+        (60, 260, 260, 350),
+        (320, 260, 520, 350),
+    ]
+    assert find(panels, panel_tables) == [(2, 2), (3, 3), (3, 3), (3, 3), (3, 3)]
+
+    def report_frame(page):
+        # Label rows above and below one section as wide as the frame.
+        _make_bordered_grid(page, (40, 40, 560, 80), [["Company", "Report No"]])
+        page.draw_rect((40, 80, 560, 380))
+        _make_bordered_grid(page, (40, 380, 560, 420), [["Prepared by", "Approved by"]])
+
+    frame_tables = [(60, 110, 260, 200), (60, 240, 260, 330)]
+    assert find(report_frame, frame_tables) == [(3, 2), (3, 3), (3, 3)]
+
+
+def test_find_tables_union_reports_a_nested_grid_when_its_table_is_replaced():
+    """A grid inside a cell stays a table when the table around it is not reported.
+
+    One Layout table covers a ruled table and a second ruled table below it, so
+    the union replaces the Layout table by the two tables it owns besides its
+    grid-ref candidate. The outer ruled table is not among the results then, and
+    the grid in its cell must be: its text would otherwise be lost.
+
+    *** PyMuPDF extension (opt-in layout/candidate union). ***
+    """
+    import types
+
+    outer = [["Current", "Revised"], ["old text", "new text"], ["annex", "more text"]]
+    inner = [["k", "v"], ["a1", "b1"]]
+    below = [["x", "y"], ["p", "q"]]
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=450)
+    _make_bordered_grid(page, (40, 40, 550, 400), outer)
+    _make_bordered_grid(page, (60, 320, 260, 380), inner)
+    _make_bordered_grid(page, (60, 406, 260, 436), below)
+    page.layout_information = [
+        {
+            "class_name": "table",
+            "group_bbox": [40.0, 40.0, 550.0, 438.0],
+            "table_grid": types.SimpleNamespace(h_lines=[120.0, 240.0], v_lines=[255.0]),
+        }
+    ]
+    try:
+        tables = page.find_tables(use_layout=True, union=True).tables
+        assert [table.extract() for table in tables] == [inner, below]
+    finally:
+        doc.close()
+
+
 def test_5175():
     """lines_strict: an opaque fill+stroke rectangle whose stroke has the same
     color as its fill draws no visible line and must not add a phantom row."""

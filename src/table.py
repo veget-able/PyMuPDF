@@ -3210,6 +3210,9 @@ def find_tables(
     candidate matching a layout table 1:1 can replace its grid, candidates
     contained in one layout table can split it, and unowned candidates are
     appended -- returning the fused tables in layout order then appended order.
+    A line-based table drawn inside one cell of a larger line-based table is
+    reported as that cell's text rather than as a table of its own, unless the
+    larger grid only encloses tables (a frame, a bar, a panel layout).
     Off by default. Needs the raw layout form: when page.layout_information is
     None it is computed with page.get_layout(return_raw=True); when already
     populated it is reused as-is.

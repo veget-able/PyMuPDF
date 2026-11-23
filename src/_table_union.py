@@ -45,6 +45,8 @@ from pymupdf.table import CHARS, EDGES, Table, TableFinder, _cells_to_rows, _iou
 # each contained in one primary may SPLIT it, and candidates owned by no primary
 # are APPENDED. The output order -- primaries (kept / grid-ref'd / split) then
 # appended candidates -- is contractual: downstream consumers key tables by it.
+# A fused candidate grid lying inside one cell of another one is that cell's
+# content, not a table of its own (see _union_cell_content).
 #
 # _layout_table_grids also replaces find_tables' make_table_from_bbox path,
 # which silently yields an empty Table because the stext grid block it needs is
@@ -489,12 +491,70 @@ def _union_one_to_one_grid_refs(existing, candidates, *, iou_threshold, page, sp
     return refs, consumed
 
 
+def _union_cell_content(parent, others):
+    """Positions in ``others`` of the ruled grids that are one ``parent`` cell's content.
+
+    ``parent`` and the entries of ``others`` are line candidates as ``(bbox,
+    grid)``; None entries are skipped. A ruled grid drawn inside one cell of a
+    ruled table is that cell's content: the cell already extracts its text, so
+    reporting the inner grid as a table of its own emits that text twice.
+
+    A grid that merely encloses tables must not take them, so both sides are
+    checked. The cell has to be one of several in its row: a cell as wide as the
+    whole grid is a section of a frame, and a grid in it is a table the frame
+    encloses. And the parent has to be a table without those cells: the text of
+    its cells that hold no inner grid must be table-shaped by itself (see
+    _union_grid_content_support), which a one-row bar or a panel layout with a
+    table in every cell is not. A grid in a full-width cell is skipped, and if
+    the parent fails the second check nothing is returned. A grid that crosses
+    cells, or has the parent's own bbox, is never content.
+    """
+    parent_bbox, parent_grid = parent
+    cells = None
+    inner = []
+    hosts = []
+    for position, entry in enumerate(others):
+        if entry is None:
+            continue
+        bbox = entry[0]
+        if bbox == parent_bbox or bbox not in parent_bbox:
+            continue
+        if cells is None:
+            cells = [
+                pymupdf.Rect(cell)
+                for row in parent_grid
+                for cell in row
+                if cell is not None
+                and (cell[0] > parent_bbox.x0 or cell[2] < parent_bbox.x1)
+            ]
+        host = next((cell for cell in cells if bbox in cell), None)
+        if host is not None:
+            inner.append(position)
+            hosts.append(host)
+    if not inner:
+        return inner
+    own = [
+        (v_mid, h_mid)
+        for v_mid, h_mid in _union_char_midpoints()
+        if not any(
+            host.x0 <= h_mid < host.x1 and host.y0 <= v_mid < host.y1
+            for host in hosts
+        )
+    ]
+    if not _union_grid_content_support(parent_grid, own).supported:
+        return []
+    return inner
+
+
 def _union_replace_append(existing, candidates, *, page, grid_ref, grid_ref_iou, span_mult_gate, span_mult_threshold):
     """Fuse primary and candidate ``(bbox, grid)`` entries.
 
     Applies grid-ref replacement, split replacement (>=2 candidates owned by one
     primary replace it, ordered by y0/x0) and append of unowned candidates,
-    returning the fused entry list in the contractual order."""
+    returning the fused entry list in the contractual order. Candidate grids
+    that are the cell content of another candidate grid in the result (see
+    _union_cell_content) are not reported, and on their own they do not split
+    the table they sit in."""
     existing_bboxes = [entry[0] for entry in existing]
     if grid_ref:
         grid_refs, consumed = _union_one_to_one_grid_refs(
@@ -519,22 +579,38 @@ def _union_replace_append(existing, candidates, *, page, grid_ref, grid_ref_iou,
             continue  # overlaps a primary but is not contained -> suppress
         else:
             append_candidates.append(candidate)
+    for index, ref in grid_refs.items():
+        # A split replaces a primary by separate tables. Candidates that all lie
+        # in cells of the primary's own grid-ref candidate are that table's
+        # content, and the grid-ref stands.
+        owned = replacements.get(index, ())
+        if len(owned) >= 2 and len(_union_cell_content(ref, owned)) == len(owned):
+            del replacements[index]
     final_replacements = {
         index: sorted(items, key=lambda entry: (float(entry[0].y0), float(entry[0].x0)))
         for index, items in replacements.items()
         if len(items) >= 2
     }
     entries = []
+    ruled = []  # the line candidate behind each entry, None for a layout grid
     for index, entry in enumerate(existing):
         if index in final_replacements:
             entries.extend(final_replacements[index])
+            ruled.extend(final_replacements[index])
         elif index in grid_refs:
             # Grid-ref: keep the primary's (layout) bbox, take the candidate grid.
             entries.append((entry[0], grid_refs[index][1]))
+            ruled.append(grid_refs[index])
         else:
             entries.append(entry)
+            ruled.append(None)
     entries.extend(append_candidates)
-    return entries
+    ruled.extend(append_candidates)
+    nested = set()
+    for parent in ruled:
+        if parent is not None:
+            nested.update(_union_cell_content(parent, ruled))
+    return [entry for index, entry in enumerate(entries) if index not in nested]
 
 
 def _find_tables_union(page, *, add_lines=None, add_boxes=None):
