@@ -1277,6 +1277,14 @@ def test_refine_repeated_leading_header_cuts_exact_signature():
     assert cuts(rows, 0) == (6,)
     # A two-column stack splits too: the rule reads the grid's own width.
     assert cuts([row[:2] for row in rows], 2) == (6,)
+    # A label may repeat within the header as long as two columns differ.
+    repeated_label = [
+        ["Item", "Qty", "Qty"],
+        ["a", "1", "2"],
+        ["Item", "Qty", "Qty"],
+        ["b", "3", "4"],
+    ]
+    assert cuts(repeated_label, 1) == (2,)
 
 
 def test_refine_repeated_leading_header_cuts_rejects_body_and_short_segments():
@@ -1326,6 +1334,59 @@ def test_refine_repeated_leading_header_cuts_rejects_body_and_short_segments():
     assert cuts(adjacent_duplicate, 1) == ()
     # A trailing repeat with no record under it is not a segment.
     assert cuts([["H", "H2"], ["a", "b"], ["H", "H2"]], 1) == ()
+    # One text in every non-empty cell tells no columns apart. In a before/after
+    # comparison an omission mark fills both columns of a leading row and recurs
+    # further down.
+    omission_mark = [
+        ["Chapter 1", "Chapter 1", ""],
+        ["(omitted)", "(omitted)", ""],
+        ["Article 64", "Article 64", ""],
+        ["old wording", "new wording", "correction"],
+        ["(omitted)", "(omitted)", ""],
+        ["Article 73", "Article 73", "correction"],
+    ]
+    assert cuts(omission_mark, 1) == ()
+    # A header whose first row repeats one label cannot be told apart from
+    # that. The stack stays one table; it is not cut one row late instead.
+    group_label = [
+        ["Score", "Score"],
+        ["Math", "English"],
+        ["70", "80"],
+        ["75", "85"],
+        ["Score", "Score"],
+        ["Math", "English"],
+        ["60", "90"],
+        ["65", "95"],
+    ]
+    assert cuts(group_label, 2) == ()
+
+
+def test_find_tables_refine_keeps_a_table_with_a_repeated_omission_mark():
+    """A row repeating one text in every non-empty cell does not split a table.
+
+    A before/after comparison table carries the same omission mark in both
+    columns of several rows. That row tells no columns apart, so its recurrence
+    is not enough evidence of two tables printed under one another.
+
+    *** PyMuPDF extension. ***
+    """
+    texts = [
+        ["Current", "Revised", "Reason"],
+        ["(omitted)", "(omitted)", ""],
+        ["Article 64", "Article 64", ""],
+        ["old wording", "new wording", "correction"],
+        ["(omitted)", "(omitted)", ""],
+        ["Article 73", "Article 73", "correction"],
+    ]
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    _make_bordered_grid(page, (40, 60, 370, 192), texts)
+    try:
+        refined = page.find_tables(use_layout=False, refine=True).tables
+        assert len(refined) == 1, [t.extract() for t in refined]
+        assert refined[0].extract() == texts
+    finally:
+        doc.close()
 
 
 def test_find_tables_refine_splits_a_repeated_leading_header():

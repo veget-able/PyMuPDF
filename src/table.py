@@ -3049,6 +3049,10 @@ def _refine_repeated_leading_header_cuts(rows, header_rows):
     at least half as many placements as the widest row: a row of a few spanning
     cells is a group header -- a sub-header such as "From- / To-" under an
     eight-column header, which recurs inside one table -- and not the header.
+    A recurring leading row whose non-empty cells all hold one text does not
+    tell columns apart -- an omission mark in both columns of a before/after
+    comparison -- so its recurrence is not enough evidence of a stack, and no
+    split is made.
 
     A repeat is accepted as a cut only if the result really looks like a stack of
     tables rather than a table that happens to repeat a row: every segment must
@@ -3085,6 +3089,8 @@ def _refine_repeated_leading_header_cuts(rows, header_rows):
         ]
         if not repeats:
             continue
+        if len(set(nonempty)) < 2:
+            return ()  # one text in every non-empty cell tells no columns apart
         signature_rows = [index, *repeats]
         segment_ends = [*repeats, len(normalized)]
         if all(end - start >= 2 for start, end in zip(signature_rows, segment_ends)):
